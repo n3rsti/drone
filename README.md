@@ -33,7 +33,7 @@
 | Masa | GND BlackPill -> wspólna masa |
 | Czujniki I2C | SDA/SCL BlackPill -> SDA/SCL MPU6050, BMP280, QMC5883L |
 | Odbiornik ELRS | UART TX/RX BlackPill -> RX/TX odbiornika |
-| ESC | 4 piny sygnałowe BlackPill -> S1/S2/S3/S4 ESC |
+| ESC | PA6 / PA7 / PB0 / PB1 -> S1 / S2 / S3 / S4 ESC (DShot300) |
 | Pomiar napięcia baterii | VBAT -> dzielnik napięcia -> ADC BlackPill |
 | Programowanie | ST-Link SWDIO/SWCLK/GND/3V3 -> piny SWD BlackPill |
 
@@ -256,60 +256,63 @@
 
 ## 10. ESC
 
-### Mini 4w1 ESC 45A / 50A burst, 2–6S, DShot150–600
+### SpeedyBee BLS 35A Mini V2 4-in-1 ESC
 
 | Parametr | Wartość |
 |---|---|
-| Typ | 4-in-1 ESC |
-| Liczba kanałów | 4 |
-| Zasilanie | LiPo 2–6S |
-| Prąd ciągły | 45 A |
-| Prąd chwilowy | 50 A przez 10 s |
-| Protokoły | DShot150 / DShot300 / DShot600, Multishot, prawdopodobnie OneShot / PWM |
-| Firmware / konfiguracja | BLHeli / BLHeli_S, do potwierdzenia po modelu |
-| Wymiary | 41.0 × 39.5 × 5 mm |
-| Rozstaw otworów | 30.5 × 30.5 mm |
-| Średnica otworów po gumowych dystansach | ok. 3 mm |
-| BEC 5 V | brak potwierdzenia; na zdjęciach brak oznaczonego padu 5V |
-| Dokumentacja oficjalna | brak jednoznacznej dokumentacji dla tej płytki |
-| Link | [Link](https://allegro.pl/oferta/mini-4w1-esc-60a-quadcopter-esc-bezszczotkowy-esc-mini-fc-stos-do-45a-17610700519) |
+| Zasilanie | LiPo 3–6S; w projekcie 4S |
+| Prąd ciągły | 35 A na kanał, 4 kanały |
+| Prąd chwilowy | 45 A na kanał przez 5 s |
+| Protokoły wg producenta | DShot300 / DShot600 |
+| Fabryczny firmware | BLHeli_S J-H-40 |
+| Czujnik prądu | Wyjście analogowe `CURRENT`; dla oryginalnego FC producent podaje Scale=250, Offset=−500 |
+| Telemetria ESC | Brak osobnej telemetrii UART; firmware STM32 nadaje jednokierunkowy DShot |
+| Wyjście zasilania ze złącza ESC | VBAT (napięcie akumulatora), nie 5 V |
+| Wymiary i masa | 35 × 35 × 5,5 mm; 7,2 g |
+| Rozstaw otworów | 20 × 20 mm; otwory Ø 3,5 mm, mocowanie M2/M3 z gumkami |
+| Dokumentacja | [Specyfikacja SpeedyBee](https://www.speedybee.com/speedybee-f405-mini-bls-35a-20x20-stack/) · [Instrukcja producenta (PDF, s. 5 i 11–15)](https://store-fhxxhuiq8q.mybigcommerce.com/product_images/img_SpeedyBee_F405_Mini_BLS_35A/SpeedyBee-f405-mini-stack-Manual-en.pdf) |
 
-### Pady / złącza ESC
-
-| Oznaczenie | Funkcja |
-|---|---|
-| BAT+ / + | wejście zasilania z baterii |
-| BAT- / - | masa zasilania z baterii |
-| M1 | wyjście 3-fazowe silnika 1 |
-| M2 | wyjście 3-fazowe silnika 2 |
-| M3 | wyjście 3-fazowe silnika 3 |
-| M4 | wyjście 3-fazowe silnika 4 |
-| G / GND | masa sygnałowa |
-| VT / VBAT | napięcie baterii |
-| 1 / S1 | sygnał silnika 1 z FC |
-| 2 / S2 | sygnał silnika 2 z FC |
-| 3 / S3 | sygnał silnika 3 z FC |
-| 4 / S4 | sygnał silnika 4 z FC |
-| C / CUR | wyjście czujnika prądu, jeśli obsługiwane |
-| NC | niepodłączone |
-
-### Połączenia ESC
+### Połączenia ESC z BlackPill F411
 
 | ESC | Połączenie |
 |---|---|
-| BAT+ | XT60 + baterii |
-| BAT- | XT60 - baterii |
-| M1 | silnik 1, trzy przewody |
-| M2 | silnik 2, trzy przewody |
-| M3 | silnik 3, trzy przewody |
-| M4 | silnik 4, trzy przewody |
-| GND | GND BlackPill |
-| S1 | pin M1 BlackPill |
-| S2 | pin M2 BlackPill |
-| S3 | pin M3 BlackPill |
-| S4 | pin M4 BlackPill |
-| VT / VBAT | dzielnik napięcia -> ADC BlackPill, opcjonalnie |
-| C / CUR | ADC BlackPill, opcjonalnie po ustaleniu skali |
+| Pady `BAT+` / `BAT−` | plus / minus LiPo 4S |
+| Pady `MOTOR 1–4` | po trzy przewody fazowe do odpowiedniego silnika |
+| Złącze: `GND` | GND BlackPill (wspólna masa sygnałowa) |
+| Złącze: `S1` | PA6 / TIM3_CH1 |
+| Złącze: `S2` | PA7 / TIM3_CH2 |
+| Złącze: `S3` | PB0 / TIM3_CH3 |
+| Złącze: `S4` | PB1 / TIM3_CH4 |
+| Złącze: `VBAT` (`VBTA` na rysunku) | zostawić odłączone; opcjonalnie dzielnik napięcia do ADC |
+| Złącze: `CURRENT`, `N/A` | zostawić odłączone w obecnym firmware |
+
+**Nie podłączaj `VBAT` ze złącza ESC do `5V` ani `3V3` BlackPill.** BlackPill nadal zasilamy z XL1509 ustawionego na 5 V. Wiązkę 8-pin sprawdź wg rysunku **od strony ESC** w instrukcji (s. 5), nie według kolorów przewodów ani pinoutu poprzedniego ESC.
+
+### Pierwsze uruchomienie
+
+Pierwszą próbę wykonaj **bez śmigieł**, z `ENABLE_MOTOR_TEST = false`. Domyślny `DIAGNOSTIC_ARM_ONLY = true` w [`firmware/src/main.rs`](firmware/src/main.rs) po sekundzie od startu wysyła przez ok. 10 s ramki DShot300 `STOP` na S1–S4 (co ok. 2 ms na kanał, bez DMA burst). W trakcie nadawania dioda PC13 miga. Potem wyjścia pozostają w stanie niskim bez ramek, a dioda świeci stale. ESC może wtedy zgłosić utratę sygnału.
+
+Do porównania: `DIAGNOSTIC_ESC_LOW = true` pomija nadawanie od razu po starcie. Jeśli obie flagi są `false`, ramki `STOP` są wysyłane bez przerwy. Jeśli silnik obraca się przy `STOP`, odłącz LiPo i sprawdź połączenia oraz ramki na wejściu ESC; nie włączaj rampy.
+
+### Test silników w Arduino IDE
+
+Otwórz [SpeedyBeeStopTest.ino](firmware/arduino/SpeedyBeeStopTest/SpeedyBeeStopTest.ino). Szkic używa sprzętowego PWM TIM3 **bez DMA**, z identycznymi ramkami na S1–S4 co ok. 2 ms. Po 1 s od startu nadaje `STOP` przez 5 s (PC13 miga wolno). Następnie wysyła na wszystkie kanały stałą komendę gazu `100` przez 10 s, bez rampy (PC13 świeci stale). Komenda gazu nie oznacza zadanych obrotów. Na koniec szkic wysyła 1 s `STOP` (PC13 gaśnie), potem kończy nadawanie, a PC13 znów świeci stale. Nie powtarza próby do resetu. Szybkie miganie oznacza błąd timera. Ustaw `runMotorTest = false`, by wrócić do próby z samym `STOP` przez 10 s.
+
+1. W ustawieniach Arduino IDE dodaj adres Menedżera płytek: `https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json`. Zainstaluj **STM32 MCU based boards** (STMicroelectronics).
+2. Wybierz **Generic STM32F4 series → Board part number → BlackPill F411CE**, z wariantem HSE zgodnym z płytką (typowo 25 MHz). Wybierz **Szkic → Eksportuj skompilowany plik binarny**.
+3. Przy odłączonym LiPo wejdź w DFU (`BOOT0` + `RESET`). Wgraj wygenerowany `SpeedyBeeStopTest.ino.bin` za pomocą `dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D <ścieżka_do_pliku.bin>`. Alternatywnie Arduino IDE obsługuje **STM32CubeProgrammer (DFU)**, jeśli ten program jest zainstalowany.
+4. Odłącz USB i wykonaj próbę z LiPo **bez śmigieł**, z tym samym okablowaniem co w teście STOP. Na czas debugowania wystarczy jeden podłączony silnik, niezależnie od kanału. Jeśli zacznie się obracać podczas początkowego `STOP` albo nie zatrzyma się po teście, odłącz LiPo.
+
+Zamiast ręcznie wywoływać `dfu-util`, możesz użyć [Makefile](firmware/Makefile). Przy odłączonym LiPo i płytce w trybie DFU uruchom z głównego katalogu repozytorium:
+
+```sh
+make -C firmware flash                                   # kompiluje i wgrywa (arduino-cli + STM32duino)
+make -C firmware flash-bin BIN=/pełna/ścieżka/do/pliku.bin # wgrywa plik z Arduino IDE
+```
+
+Jeśli dostęp do USB wymaga uprawnień administratora, dodaj `DFU_UTIL="sudo dfu-util"` do komendy `make`. Samą kompilację uruchamia `make -C firmware build`.
+
+W ramce `STOP` oczekuj 16 impulsów po ok. 1,25 µs, z odstępem ok. 3,33 µs między ich początkami. W ramce gazu bity `1` mają impulsy ok. 2,50 µs.
 
 ---
 
@@ -431,10 +434,10 @@ XL1509 OUT- (GND)
 | Parametr | Wartość |
 |---|---|
 | Typ | elektrolityczny low-ESR |
-| Pojemność | do potwierdzenia z nadruku; typowo 470–1000 µF |
-| Napięcie | do potwierdzenia z nadruku; dla 4S minimum 25 V, typowo 35 V |
+| Pojemność | 470 µF (kondensator z zestawu SpeedyBee) |
+| Napięcie znamionowe | 35 V |
 | Montaż | równolegle do BAT+ i BAT- ESC |
-| Dokumentacja | zależna od konkretnego kondensatora |
+| Dokumentacja | instrukcja SpeedyBee, s. 4 i 12; producent zaleca montaż ze względu na skoki napięcia przy włączaniu |
 
 ### Połączenia kondensatora
 
@@ -491,10 +494,10 @@ BEC GND ----------- BlackPill GND
 ELRS GND ---------- BlackPill GND
 Czujniki GND ------ BlackPill GND
 
-BlackPill M1 ------ ESC S1
-BlackPill M2 ------ ESC S2
-BlackPill M3 ------ ESC S3
-BlackPill M4 ------ ESC S4
+BlackPill PA6 ----- ESC S1
+BlackPill PA7 ----- ESC S2
+BlackPill PB0 ----- ESC S3
+BlackPill PB1 ----- ESC S4
 
 BlackPill 3V3 ----- MPU6050 VCC
 BlackPill 3V3 ----- BMP280 VCC
@@ -506,8 +509,7 @@ BlackPill SCL ----- MPU6050 SCL / BMP280 SCL / QMC5883L SCL
 ELRS TX ----------- BlackPill RX
 ELRS RX ----------- BlackPill TX
 
-ESC VT/VBAT ------- dzielnik napięcia ------- BlackPill ADC
-ESC CUR ----------- BlackPill ADC, opcjonalnie
+ESC VBAT ---------- dzielnik napięcia ------- BlackPill ADC (opcjonalnie)
 
 Kondensator + ----- ESC BAT+
 Kondensator - ----- ESC BAT-

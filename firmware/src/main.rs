@@ -9,6 +9,12 @@ use stm32f4xx_hal::pac;
 // KONFIGURACJA TESTU
 // ==========================================
 
+// true = S1..S4 stale LOW, niezaleznie od ustawien DShot.
+const DIAGNOSTIC_ESC_LOW: bool = true;
+// true = tylko startowa seria STOP, potem stale LOW do resetu STM32.
+const DIAGNOSTIC_ARM_ONLY: bool = true;
+// true = STOP kolejno na S1..S4 bez DMA burst; false = DMA burst na S1..S4.
+const DIAGNOSTIC_DIRECT_STOP: bool = true;
 const ENABLE_MOTOR_TEST: bool = false;
 
 const STOP: u16 = 0;
@@ -21,13 +27,15 @@ const TEST_FRAMES: u32 = 1500; // 3 seconds at the final throttle
 const PAUSE_FRAMES: u32 = 1500; // 3 seconds of STOP between test cycles
 const MOTOR_COUNT: usize = 4;
 
+const _: () = assert!(!(DIAGNOSTIC_ARM_ONLY || DIAGNOSTIC_DIRECT_STOP) || !ENABLE_MOTOR_TEST);
+
 // STM32F411 HSI 16 MHz
 const CPU_HZ: u32 = 16_000_000;
 
-// DShot150
-const BIT_TICKS: u32 = 107;
-const HIGH_0: u16 = 40;
-const HIGH_1: u16 = 80;
+// DShot300 for SpeedyBee BLS 35A Mini V2, in TIM3 ticks at 16 MHz.
+const BIT_TICKS: u32 = 53;
+const HIGH_0: u16 = 20;
+const HIGH_1: u16 = 40;
 
 // ==========================================
 // ADRESY REJESTROW
@@ -39,6 +47,9 @@ const GPIOB: u32 = 0x4002_0400;
 const GPIOC: u32 = 0x4002_0800;
 const TIM3: u32 = 0x4000_0400;
 const DMA1: u32 = 0x4002_6000;
+
+// S1..S4, in TIM3 channel order.
+const ESC_PINS: [(u32, u32); MOTOR_COUNT] = [(GPIOA, 6), (GPIOA, 7), (GPIOB, 0), (GPIOB, 1)];
 
 // DMA1 Stream2 Channel5
 const DMA_CR: u32 = DMA1 + 0x40;
@@ -123,12 +134,15 @@ fn init_clock() {
 
     while read(RCC + 0x08) & (3 << 2) != 0 {}
 
-    // GPIOA, GPIOB, GPIOC, DMA1
-    modify(RCC + 0x30, 0, (1 << 0) | (1 << 1) | (1 << 2) | (1 << 21));
+    // GPIOA, GPIOB, GPIOC
+    modify(RCC + 0x30, 0, (1 << 0) | (1 << 1) | (1 << 2));
+    let _ = read(RCC + 0x30);
+}
 
-    // TIM3
+fn enable_dshot_clocks() {
+    // DMA1, TIM3
+    modify(RCC + 0x30, 0, 1 << 21);
     modify(RCC + 0x40, 0, 1 << 1);
-
     let _ = read(RCC + 0x40);
 }
 
@@ -136,22 +150,48 @@ fn init_clock() {
 // GPIO
 // ==========================================
 
-fn init_gpio() {
+fn init_status_led() {
     // PC13 jako wyjscie
     modify(GPIOC + 0x00, 3 << 26, 1 << 26);
 
     // PC13 push-pull
     modify(GPIOC + 0x04, 1 << 13, 0);
     led(false);
+}
+
+fn set_pin_low(port: u32, pin: u32) {
+    // Ustaw zatrzask LOW, zanim wlaczysz wyjscie push-pull.
+    write(port + 0x18, 1 << (16 + pin));
+    modify(port + 0x04, 1 << pin, 0);
+    modify(port + 0x0C, 3 << (2 * pin), 0);
+    modify(port + 0x00, 3 << (2 * pin), 1 << (2 * pin));
+}
+
+fn diagnostic_esc_low() -> ! {
+    for (port, pin) in ESC_PINS {
+        set_pin_low(port, pin);
+    }
+
+    // Stale swiatlo oznacza tryb diagnostyczny.
+    init_status_led();
+    led(true);
+
+    loop {
+        cortex_m::asm::wfi();
+    }
+}
+
+fn init_gpio() {
+    init_status_led();
 
     // ESC 1..4: PA6/TIM3_CH1, PA7/TIM3_CH2,
     // PB0/TIM3_CH3, PB1/TIM3_CH4. All use AF2.
-    for (port, pin) in [(GPIOA, 6u32), (GPIOA, 7), (GPIOB, 0), (GPIOB, 1)] {
-        modify(port + 0x00, 3 << (2 * pin), 2 << (2 * pin));
+    for (port, pin) in ESC_PINS {
         modify(port + 0x04, 1 << pin, 0);
         modify(port + 0x08, 3 << (2 * pin), 2 << (2 * pin));
         modify(port + 0x0C, 3 << (2 * pin), 0);
         modify(port + 0x20, 0xF << (4 * pin), 2 << (4 * pin));
+        modify(port + 0x00, 3 << (2 * pin), 2 << (2 * pin));
     }
 }
 
@@ -169,7 +209,7 @@ fn init_timer() {
     // Prescaler = 0
     write(TIM3 + 0x28, 0);
 
-    // 107 taktow na bit
+    // Okres jednego bitu DShot
     write(TIM3 + 0x2C, BIT_TICKS - 1);
 
     // Start all four outputs LOW.
@@ -182,11 +222,14 @@ fn init_timer() {
     write(TIM3 + 0x18, pwm_pair);
     write(TIM3 + 0x1C, pwm_pair);
 
-    // Enable all four channels, active high.
+    // Enable all four outputs. In direct mode, only the current CCR gets data.
     write(TIM3 + 0x20, 0x1111);
-
-    // DMA burst starts at CCR1 (register index 13) and writes CCR1..CCR4.
-    write(TIM3 + 0x48, 13 | (3 << 8));
+    if DIAGNOSTIC_DIRECT_STOP {
+        write(TIM3 + 0x48, 0);
+    } else {
+        // DMA burst starts at CCR1 (register index 13) and writes CCR1..CCR4.
+        write(TIM3 + 0x48, 13 | (3 << 8));
+    }
 
     // Auto-reload preload
     write(TIM3 + 0x00, 1 << 7);
@@ -280,18 +323,29 @@ fn error_loop() -> ! {
 }
 
 // ==========================================
-// TRANSMISJA DSHOT150
+// TRANSMISJA DSHOT
 // ==========================================
 
-fn send_dshot(throttle: u16) -> bool {
-    let packet = make_packet(throttle);
+fn send_dshot(throttle: u16, direct_channel: Option<usize>) -> bool {
+    let packet = make_packet(if direct_channel.is_some() {
+        STOP
+    } else {
+        throttle
+    });
 
     // Start with LOW in the active and preload registers. DMA supplies
     // all 16 bits followed by three LOW periods.
 
-    let mut buffer = [0u16; 19 * MOTOR_COUNT];
+    const FRAME_SLOTS: usize = 19;
+    let channel_count = if direct_channel.is_some() {
+        1
+    } else {
+        MOTOR_COUNT
+    };
+    let mut buffer = [0u16; FRAME_SLOTS * MOTOR_COUNT];
+    let frame = &mut buffer[..FRAME_SLOTS * channel_count];
 
-    for (bit, channels) in buffer.chunks_mut(MOTOR_COUNT).enumerate() {
+    for (bit, channels) in frame.chunks_mut(channel_count).enumerate() {
         channels.fill(pulse_width(packet, bit));
     }
 
@@ -320,17 +374,21 @@ fn send_dshot(throttle: u16) -> bool {
     // Flagi timera
     write(TIM3 + 0x10, 0);
 
-    // Each update request bursts four halfwords through DMAR to CCR1..CCR4.
-    write(DMA_PAR, TIM3 + 0x4C);
+    if let Some(channel) = direct_channel {
+        // One halfword per update, directly to the selected CCR, no FIFO.
+        write(DMA_PAR, TIM3 + 0x34 + 4 * channel as u32);
+        write(DMA_FCR, 0);
+    } else {
+        // Four halfwords per update through DMAR, using the FIFO.
+        write(DMA_PAR, TIM3 + 0x4C);
+        write(DMA_FCR, (1 << 2) | 3);
+    }
 
     // DMA memory = buffer
-    write(DMA_M0AR, buffer.as_ptr() as u32);
+    write(DMA_M0AR, frame.as_ptr() as u32);
 
     // Ilosc transferow
-    write(DMA_NDTR, buffer.len() as u32);
-
-    // FIFO mode, full threshold: buffer timer bursts of four halfwords.
-    write(DMA_FCR, (1 << 2) | 3);
+    write(DMA_NDTR, frame.len() as u32);
 
     // Channel 5
     // High priority
@@ -418,7 +476,14 @@ fn send_for(throttle: u16, frames: u32, blink: bool) -> bool {
             led((i / 250) % 2 == 0);
         }
 
-        if !send_dshot(throttle) {
+        if DIAGNOSTIC_DIRECT_STOP {
+            // Keep one 2 ms window for all four frames, not one window per pin.
+            for channel in 0..MOTOR_COUNT {
+                if !send_dshot(STOP, Some(channel)) {
+                    return false;
+                }
+            }
+        } else if !send_dshot(throttle, None) {
             return false;
         }
 
@@ -443,12 +508,18 @@ fn main() -> ! {
 
     init_clock();
 
+    if DIAGNOSTIC_ESC_LOW {
+        diagnostic_esc_low();
+    }
+
+    enable_dshot_clocks();
+
     // Licznik cykli DWT
     cp.DCB.enable_trace();
     cp.DWT.enable_cycle_counter();
 
-    init_gpio();
     init_timer();
+    init_gpio();
 
     // Sygnal uruchomienia programu
     led(true);
@@ -463,6 +534,11 @@ fn main() -> ! {
 
     if !send_for(STOP, INIT_FRAMES, true) {
         error_loop();
+    }
+
+    if DIAGNOSTIC_ARM_ONLY {
+        // send_for leaves TIM3 and DMA stopped; hold the pins LOW as GPIO.
+        diagnostic_esc_low();
     }
 
     // ======================================
