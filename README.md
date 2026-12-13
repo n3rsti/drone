@@ -35,6 +35,7 @@ Jedyne firmware to [firmware.ino](firmware/firmware.ino): sterowanie gazem z apa
 | Masa | GND BlackPill -> wspólna masa |
 | Czujniki I2C | SDA/SCL BlackPill -> SDA/SCL MPU6050, BMP280, QMC5883L |
 | Odbiornik ELRS | USART1: PA15 (TX) -> RX odbiornika, PB3 (RX) <- TX odbiornika |
+| Telemetria do stacji naziemnej | PA2 (USART2_TX) -> D7 (UART RX) modułu XIAO ESP32-C3 |
 | ESC | PA6 / PA7 / PB0 / PB1 -> S1 / S2 / S3 / S4 ESC (DShot300) |
 | Pomiar napięcia baterii | VBAT -> dzielnik napięcia -> ADC BlackPill |
 | Programowanie | ST-Link SWDIO/SWCLK/GND/3V3 -> piny SWD BlackPill |
@@ -476,7 +477,20 @@ XL1509 OUT- (GND)
 
 ---
 
-## 15. Zbiorczy schemat połączeń
+## 15. Moduł telemetrii do stacji naziemnej
+
+[Seeed Studio XIAO ESP32-C3 (Botland)](https://botland.com.pl/xiao/21859-seeed-xiao-esp32-c3-wifibluetooth-seeedstudio-113991054.html) dodano do projektu jako moduł do przesyłania danych telemetrycznych drogą radiową (RF) do naziemnej stacji kontroli (GCS). Dane z BlackPill trafiają do modułu przez jednokierunkowy UART, niezależnie od łącza sterowania ELRS.
+
+| STM32 BlackPill F411 | XIAO ESP32-C3 |
+|---|---|
+| `PA2` (`USART2_TX`) | `D7` (`GPIO20`, UART RX) |
+| `GND` | `GND` (wspólna masa) |
+
+UART używa logiki 3,3 V. Powyższy opis dotyczy połączenia sprzętowego; obecny szkic `firmware.ino` obsługuje sterowanie gazem i nie wysyła jeszcze telemetrii na `PA2`.
+
+---
+
+## 16. Zbiorczy schemat połączeń
 
 ```text
 Bateria 4S XT60
@@ -512,6 +526,9 @@ BlackPill SCL ----- MPU6050 SCL / BMP280 SCL / QMC5883L SCL
 
 ELRS TX ----------- BlackPill PB3 (USART1_RX)
 ELRS RX ----------- BlackPill PA15 (USART1_TX)
+
+BlackPill PA2 (USART2_TX) --> XIAO ESP32-C3 D7 (UART RX)
+BlackPill GND -------------- XIAO ESP32-C3 GND
 
 ESC VBAT ---------- dzielnik napięcia ------- BlackPill ADC (opcjonalnie)
 
