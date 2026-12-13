@@ -4,5 +4,8 @@
 }:
 
 {
-  packages = [ pkgs.clang ];
+  packages = [
+    pkgs.clang
+    pkgs.sigrok-cli
+  ];
 }

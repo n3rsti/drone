@@ -1,23 +1,28 @@
 #include <Arduino.h>
+#include "CrsfThrottle.h"
 
 #if !defined(ARDUINO_ARCH_STM32) || !defined(STM32F411xE)
 #error "Select STM32 MCU based boards > Generic STM32F4 series > BlackPill F411CE."
 #endif
 
-// Bench test only. Remove all propellers before powering the ESC.
-constexpr bool runMotorTest = true; // false restores the original STOP-only test.
-constexpr uint16_t testThrottle = 100; // DShot command, not a target RPM.
-static_assert(testThrottle >= 48 && testThrottle <= 128, "Bench test throttle out of range");
+// Bench use only. Remove all propellers before powering the ESC.
 constexpr uint16_t signalA = GPIO_PIN_6 | GPIO_PIN_7; // S1, S2: PA6, PA7
 constexpr uint16_t signalB = GPIO_PIN_0 | GPIO_PIN_1; // S3, S4: PB0, PB1
 constexpr uint32_t frameIntervalUs = 2000;
-constexpr uint32_t armingFrames = runMotorTest ? 2500 : 5000; // 5 s / 10 s
-constexpr uint32_t motorFrames = 5000;                      // 10 s on all channels
-constexpr uint32_t finalStopFrames = 500;                   // 1 s
+constexpr uint32_t armingFrames = 5000000u / frameIntervalUs;
 constexpr uint32_t bitsPerFrame = 16;
+constexpr uint32_t crsfBaud = 420000;
+constexpr uint32_t rxBufferSize = 256;
+constexpr uint32_t rxPollLimitUs = 5000; // Less than one full DMA buffer at 420 kbaud (6.1 ms).
+alignas(4) volatile uint8_t rxBuffer[rxBufferSize];
+uint32_t rxReadIndex = 0;
+uint32_t lastRxPollUs;
+uint32_t lastFrameUs;
 uint32_t zeroHighTicks;
 uint32_t oneHighTicks;
 uint32_t timeoutCycles;
+CrsfThrottleReader receiver;
+BenchThrottle throttle;
 
 constexpr uint16_t makePacket(uint16_t throttle) {
   const uint16_t payload = throttle << 1u; // No telemetry request.
@@ -119,22 +124,83 @@ static bool sendFrame(uint16_t packet) {
   return ok;
 }
 
-static void sendFrames(uint32_t count, uint16_t packet, bool blink) {
-  for (uint32_t frame = 0; frame < count; ++frame) {
+static void timerFault() {
+  // Permanent fast blinking on failure. Signal pins stay LOW.
+  for (;;) {
+    digitalWrite(PC13, LOW);
+    delay(100);
+    digitalWrite(PC13, HIGH);
+    delay(100);
+  }
+}
+
+static void armEsc() {
+  for (uint32_t frame = 0; frame < armingFrames; ++frame) {
     const uint32_t started = micros();
-    if (blink && (frame % 250u) == 0u) {
+    if ((frame % 250u) == 0u) {
       digitalWrite(PC13, (frame / 250u) % 2u == 0u ? LOW : HIGH);
     }
-    if (!sendFrame(packet)) {
-      // Permanent fast blinking on failure. Signal pins stay LOW.
-      for (;;) {
-        digitalWrite(PC13, LOW);
-        delay(100);
-        digitalWrite(PC13, HIGH);
-        delay(100);
-      }
-    }
+    if (!sendFrame(makePacket(0))) timerFault();
     while (uint32_t(micros() - started) < frameIntervalUs) {}
+  }
+}
+
+static void configureReceiver() {
+  __HAL_RCC_USART1_CLK_ENABLE();
+  __HAL_RCC_DMA2_CLK_ENABLE();
+
+  GPIO_InitTypeDef pins = {};
+  pins.Mode = GPIO_MODE_AF_PP;
+  pins.Pull = GPIO_PULLUP;
+  pins.Speed = GPIO_SPEED_FREQ_HIGH;
+  pins.Alternate = GPIO_AF7_USART1;
+  pins.Pin = GPIO_PIN_15; // PA15 = TX.
+  HAL_GPIO_Init(GPIOA, &pins);
+  pins.Pin = GPIO_PIN_3; // PB3 = RX.
+  HAL_GPIO_Init(GPIOB, &pins);
+
+  // USART1_RX uses DMA2 Stream 2, Channel 4 on the F411. DMA keeps receiving
+  // while sendFrame masks interrupts for longer than a UART byte.
+  DMA2_Stream2->PAR = reinterpret_cast<uint32_t>(&USART1->DR);
+  DMA2_Stream2->M0AR = reinterpret_cast<uint32_t>(rxBuffer);
+  DMA2_Stream2->NDTR = rxBufferSize;
+  DMA2_Stream2->FCR = 0; // Direct mode, byte transfers, no interrupts.
+  DMA2_Stream2->CR = DMA_SxCR_CHSEL_2 | DMA_SxCR_PL_1 | DMA_SxCR_MINC |
+                     DMA_SxCR_CIRC | DMA_SxCR_EN;
+
+  // Non-inverted full-duplex 8N1, oversampling by 16. TX stays idle (no telemetry).
+  USART1->BRR = (HAL_RCC_GetPCLK2Freq() + crsfBaud / 2u) / crsfBaud;
+  USART1->CR3 = USART_CR3_DMAR;
+  USART1->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE;
+  lastRxPollUs = micros();
+}
+
+static void pollReceiver() {
+  const uint32_t nowUs = micros();
+  const uint32_t elapsedUs = nowUs - lastRxPollUs;
+  lastRxPollUs = nowUs;
+  const uint32_t nowMs = millis();
+  if (throttle.checkTimeout(nowMs)) receiver.reset();
+
+  constexpr uint32_t errorMask = USART_SR_ORE | USART_SR_FE | USART_SR_NE;
+  const bool uartError = (USART1->SR & errorMask) != 0u;
+  if (uartError) (void)USART1->DR; // Read SR followed by DR to clear errors.
+  const uint32_t writeIndex = (rxBufferSize - DMA2_Stream2->NDTR) % rxBufferSize;
+  __DMB();
+  if (uartError || elapsedUs >= rxPollLimitUs || (DMA2_Stream2->CR & DMA_SxCR_EN) == 0u) {
+    rxReadIndex = writeIndex;
+    receiver.reset();
+    throttle.reset();
+    return;
+  }
+
+  while (rxReadIndex != writeIndex) {
+    const uint8_t byte = rxBuffer[rxReadIndex];
+    rxReadIndex = (rxReadIndex + 1u) % rxBufferSize;
+    uint16_t channel;
+    if (receiver.push(byte, channel)) {
+      throttle.update(channel, nowMs);
+    }
   }
 }
 
@@ -172,18 +238,17 @@ void setup() {
   configureSignals(GPIO_MODE_AF_PP);
 
   delay(1000);
-  sendFrames(armingFrames, makePacket(0), true);
-  if (runMotorTest) {
-    digitalWrite(PC13, LOW);
-    sendFrames(motorFrames, makePacket(testThrottle), false);
-    digitalWrite(PC13, HIGH);
-    sendFrames(finalStopFrames, makePacket(0), false);
-  }
-
-  stopOutputs();
-  digitalWrite(PC13, LOW); // Solid LED: test finished, no more frames.
+  armEsc();
+  configureReceiver();
+  lastFrameUs = micros();
 }
 
 void loop() {
-  delay(1000);
+  pollReceiver();
+  const uint32_t now = micros();
+  if (uint32_t(now - lastFrameUs) >= frameIntervalUs) {
+    lastFrameUs = now;
+    if (!sendFrame(makePacket(throttle.output()))) timerFault();
+    digitalWrite(PC13, throttle.ready() ? LOW : HIGH);
+  }
 }

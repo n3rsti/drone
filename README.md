@@ -2,6 +2,8 @@
 
 # Drone — lista komponentów technicznych
 
+Jedyne firmware to [firmware.ino](firmware/firmware.ino): sterowanie gazem z aparatury ELRS na stanowisku **bez śmigieł**, nie do lotu. Instrukcja kompilacji i wgrywania znajduje się w sekcji [Sterowanie silnikami z ELRS](#sterowanie-silnikami-z-elrs).
+
 ## 1. FC / mikrokontroler
 
 ### STM32F411CEU6 / STM32 BlackPill F411
@@ -32,7 +34,7 @@
 | Zasilanie FC | BEC 5 V -> pin 5V BlackPill |
 | Masa | GND BlackPill -> wspólna masa |
 | Czujniki I2C | SDA/SCL BlackPill -> SDA/SCL MPU6050, BMP280, QMC5883L |
-| Odbiornik ELRS | UART TX/RX BlackPill -> RX/TX odbiornika |
+| Odbiornik ELRS | USART1: PA15 (TX) -> RX odbiornika, PB3 (RX) <- TX odbiornika |
 | ESC | PA6 / PA7 / PB0 / PB1 -> S1 / S2 / S3 / S4 ESC (DShot300) |
 | Pomiar napięcia baterii | VBAT -> dzielnik napięcia -> ADC BlackPill |
 | Programowanie | ST-Link SWDIO/SWCLK/GND/3V3 -> piny SWD BlackPill |
@@ -65,8 +67,12 @@
 |---|---|
 | 5V | BEC 5 V |
 | GND | wspólna masa |
-| TX | RX UART BlackPill |
-| RX | TX UART BlackPill |
+| TX | PB3 (USART1_RX) BlackPill |
+| RX | PA15 (USART1_TX) BlackPill |
+
+UART: CRSF, 420 000 baud, 8N1, bez inwersji, logika 3,3 V. Szkic odbiera kanały RC, ale nie odsyła telemetrii z BlackPill. Piny `PB8` i `PB9` nie obsługują sprzętowego UART w STM32F411CE.
+
+Przy tym podłączeniu używaj debugowania SWD na `PA13`/`PA14`, bez JTAG i SWO na pinach zajętych przez odbiornik.
 
 ---
 
@@ -288,20 +294,20 @@
 
 **Nie podłączaj `VBAT` ze złącza ESC do `5V` ani `3V3` BlackPill.** BlackPill nadal zasilamy z XL1509 ustawionego na 5 V. Wiązkę 8-pin sprawdź wg rysunku **od strony ESC** w instrukcji (s. 5), nie według kolorów przewodów ani pinoutu poprzedniego ESC.
 
-### Pierwsze uruchomienie
+### Sterowanie silnikami z ELRS
 
-Pierwszą próbę wykonaj **bez śmigieł**, z `ENABLE_MOTOR_TEST = false`. Domyślny `DIAGNOSTIC_ARM_ONLY = true` w [`firmware/src/main.rs`](firmware/src/main.rs) po sekundzie od startu wysyła przez ok. 10 s ramki DShot300 `STOP` na S1–S4 (co ok. 2 ms na kanał, bez DMA burst). W trakcie nadawania dioda PC13 miga. Potem wyjścia pozostają w stanie niskim bez ramek, a dioda świeci stale. ESC może wtedy zgłosić utratę sygnału.
+Otwórz [firmware.ino](firmware/firmware.ino). To sterowanie stanowiskowe **bez śmigieł**, nie do lotu: pionowy drążek gazu steruje wszystkimi silnikami jednakowo, bez stabilizacji. Skonfiguruj w aparaturze gaz na **CH3**, z minimum na dole i maksimum na górze. Sparuj nadajnik z odbiornikiem; odbiornik ma wysyłać CRSF bez inwersji i przestać wysyłać ramki kanałów po utracie łącza (nie tryb `Hold`, jeśli wybór jest dostępny).
 
-Do porównania: `DIAGNOSTIC_ESC_LOW = true` pomija nadawanie od razu po starcie. Jeśli obie flagi są `false`, ramki `STOP` są wysyłane bez przerwy. Jeśli silnik obraca się przy `STOP`, odłącz LiPo i sprawdź połączenia oraz ramki na wejściu ESC; nie włączaj rampy.
+- Po 1 s od startu szkic nadaje `STOP` przez 5 s na potrzeby inicjalizacji ESC (PC13 miga wolno). Potem wymaga ok. 0,5 s poprawnych ramek z gazem na dole, zanim odblokuje sterowanie (PC13 świeci stale).
+- Drążek na dole (`CH3_raw ≤ 205`, zmierzone minimum aparatury: `191`) wysyła `STOP`. Wyżej nadaje wartości DShot `48–100` na S1–S4. `100` to limit wartości DShot, nie limit RPM ani 100% gazu. Nie ma automatycznego rozruchu.
+- Brak poprawnej ramki kanałów przez 100 ms przywraca `STOP` i blokuje gaz (PC13 gaśnie). Po odzyskaniu łącza ponownie przytrzymaj drążek na dole przez ok. 0,5 s. Szybkie miganie oznacza błąd timera.
 
-### Test silników w Arduino IDE
-
-Otwórz [SpeedyBeeStopTest.ino](firmware/arduino/SpeedyBeeStopTest/SpeedyBeeStopTest.ino). Szkic używa sprzętowego PWM TIM3 **bez DMA**, z identycznymi ramkami na S1–S4 co ok. 2 ms. Po 1 s od startu nadaje `STOP` przez 5 s (PC13 miga wolno). Następnie wysyła na wszystkie kanały stałą komendę gazu `100` przez 10 s, bez rampy (PC13 świeci stale). Komenda gazu nie oznacza zadanych obrotów. Na koniec szkic wysyła 1 s `STOP` (PC13 gaśnie), potem kończy nadawanie, a PC13 znów świeci stale. Nie powtarza próby do resetu. Szybkie miganie oznacza błąd timera. Ustaw `runMotorTest = false`, by wrócić do próby z samym `STOP` przez 10 s.
+DShot300 nadal korzysta z TIM3 bez DMA i wysyła identyczne ramki co ok. 2 ms. Odbiór CRSF na USART1 używa osobnego DMA, żeby nie gubić bajtów, gdy nadawanie DShot chwilowo blokuje przerwania.
 
 1. W ustawieniach Arduino IDE dodaj adres Menedżera płytek: `https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json`. Zainstaluj **STM32 MCU based boards** (STMicroelectronics).
 2. Wybierz **Generic STM32F4 series → Board part number → BlackPill F411CE**, z wariantem HSE zgodnym z płytką (typowo 25 MHz). Wybierz **Szkic → Eksportuj skompilowany plik binarny**.
-3. Przy odłączonym LiPo wejdź w DFU (`BOOT0` + `RESET`). Wgraj wygenerowany `SpeedyBeeStopTest.ino.bin` za pomocą `dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D <ścieżka_do_pliku.bin>`. Alternatywnie Arduino IDE obsługuje **STM32CubeProgrammer (DFU)**, jeśli ten program jest zainstalowany.
-4. Odłącz USB i wykonaj próbę z LiPo **bez śmigieł**, z tym samym okablowaniem co w teście STOP. Na czas debugowania wystarczy jeden podłączony silnik, niezależnie od kanału. Jeśli zacznie się obracać podczas początkowego `STOP` albo nie zatrzyma się po teście, odłącz LiPo.
+3. Przy odłączonym LiPo wejdź w DFU (`BOOT0` + `RESET`). Wgraj wygenerowany `firmware.ino.bin` za pomocą `dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D <ścieżka_do_pliku.bin>`. Alternatywnie Arduino IDE obsługuje **STM32CubeProgrammer (DFU)**, jeśli ten program jest zainstalowany.
+4. Odłącz USB i wykonaj próbę z LiPo **bez śmigieł**. Do pierwszej próby wystarczy jeden silnik. Sprawdź, czy silnik stoi przed odblokowaniem, reaguje na drążek i zatrzymuje się po opuszczeniu drążka lub wyłączeniu nadajnika. Przy ponownym włączeniu nadajnika z drążkiem powyżej minimum silnik ma pozostać zatrzymany. Przy nieoczekiwanym ruchu odłącz LiPo.
 
 Zamiast ręcznie wywoływać `dfu-util`, możesz użyć [Makefile](firmware/Makefile). Przy odłączonym LiPo i płytce w trybie DFU uruchom z głównego katalogu repozytorium:
 
@@ -311,8 +317,6 @@ make -C firmware flash-bin BIN=/pełna/ścieżka/do/pliku.bin # wgrywa plik z Ar
 ```
 
 Jeśli dostęp do USB wymaga uprawnień administratora, dodaj `DFU_UTIL="sudo dfu-util"` do komendy `make`. Samą kompilację uruchamia `make -C firmware build`.
-
-W ramce `STOP` oczekuj 16 impulsów po ok. 1,25 µs, z odstępem ok. 3,33 µs między ich początkami. W ramce gazu bity `1` mają impulsy ok. 2,50 µs.
 
 ---
 
@@ -506,8 +510,8 @@ BlackPill 3V3 ----- QMC5883L VCC
 BlackPill SDA ----- MPU6050 SDA / BMP280 SDA / QMC5883L SDA
 BlackPill SCL ----- MPU6050 SCL / BMP280 SCL / QMC5883L SCL
 
-ELRS TX ----------- BlackPill RX
-ELRS RX ----------- BlackPill TX
+ELRS TX ----------- BlackPill PB3 (USART1_RX)
+ELRS RX ----------- BlackPill PA15 (USART1_TX)
 
 ESC VBAT ---------- dzielnik napięcia ------- BlackPill ADC (opcjonalnie)
 
