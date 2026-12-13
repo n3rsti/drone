@@ -4,6 +4,24 @@
 #include <stdint.h>
 #include <string.h>
 
+namespace crsf {
+
+constexpr uint8_t sync = 0xc8; // Serial sync / flight controller address.
+
+inline uint8_t crc(const uint8_t *bytes, size_t count) {
+  uint8_t result = 0;
+  while (count-- > 0) {
+    result ^= *bytes++;
+    for (uint8_t bit = 0; bit < 8; ++bit) {
+      const uint8_t polynomial = (result & 0x80u) ? 0xd5u : 0u;
+      result = (result << 1) ^ polynomial;
+    }
+  }
+  return result;
+}
+
+} // namespace crsf
+
 class CrsfThrottleReader {
  public:
   void reset() { used = 0; }
@@ -11,7 +29,7 @@ class CrsfThrottleReader {
   bool push(uint8_t byte, uint16_t &channel) {
     frame[used++] = byte;
     while (used > 0) {
-      if (frame[0] != 0xc8) { // ExpressLRS serial sync / flight controller address.
+      if (frame[0] != crsf::sync) {
         discard(1);
         continue;
       }
@@ -23,7 +41,7 @@ class CrsfThrottleReader {
       }
       const size_t total = length + 2;
       if (used < total) return false;
-      if (crc(frame + 2, length - 1) != frame[total - 1]) {
+      if (crsf::crc(frame + 2, length - 1) != frame[total - 1]) {
         discard(1); // A later byte in this candidate may start a valid frame.
         continue;
       }
@@ -39,18 +57,6 @@ class CrsfThrottleReader {
   }
 
  private:
-  static uint8_t crc(const uint8_t *bytes, size_t count) {
-    uint8_t result = 0;
-    while (count-- > 0) {
-      result ^= *bytes++;
-      for (uint8_t bit = 0; bit < 8; ++bit) {
-        const uint8_t polynomial = (result & 0x80u) ? 0xd5u : 0u;
-        result = (result << 1) ^ polynomial;
-      }
-    }
-    return result;
-  }
-
   void discard(size_t count) {
     used -= count;
     if (used > 0) memmove(frame, frame + count, used);

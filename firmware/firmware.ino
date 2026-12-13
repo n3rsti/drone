@@ -1,5 +1,7 @@
 #include <Arduino.h>
 #include "CrsfThrottle.h"
+#include "Mpu6050.h"
+#include "Telemetry.h"
 
 #if !defined(ARDUINO_ARCH_STM32) || !defined(STM32F411xE)
 #error "Select STM32 MCU based boards > Generic STM32F4 series > BlackPill F411CE."
@@ -168,7 +170,7 @@ static void configureReceiver() {
   DMA2_Stream2->CR = DMA_SxCR_CHSEL_2 | DMA_SxCR_PL_1 | DMA_SxCR_MINC |
                      DMA_SxCR_CIRC | DMA_SxCR_EN;
 
-  // Non-inverted full-duplex 8N1, oversampling by 16. TX stays idle (no telemetry).
+  // Non-inverted full-duplex 8N1, oversampling by 16.
   USART1->BRR = (HAL_RCC_GetPCLK2Freq() + crsfBaud / 2u) / crsfBaud;
   USART1->CR3 = USART_CR3_DMAR;
   USART1->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE;
@@ -204,7 +206,7 @@ static void pollReceiver() {
   }
 }
 
-void setup() {
+static void configureEsc() {
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
   __HAL_RCC_TIM3_CLK_ENABLE();
@@ -236,19 +238,30 @@ void setup() {
   TIM3->SR = 0;
   TIM3->CCER = TIM_CCER_CC1E | TIM_CCER_CC2E | TIM_CCER_CC3E | TIM_CCER_CC4E;
   configureSignals(GPIO_MODE_AF_PP);
+}
 
+static void serviceEsc() {
+  const uint32_t now = micros();
+  if (uint32_t(now - lastFrameUs) < frameIntervalUs) return;
+  lastFrameUs = now;
+  if (!sendFrame(makePacket(throttle.output()))) timerFault();
+  digitalWrite(PC13, throttle.ready() ? LOW : HIGH);
+}
+
+void setup() {
+  configureEsc();
   delay(1000);
   armEsc();
   configureReceiver();
+  imu::begin();
+  telemetry::begin();
   lastFrameUs = micros();
 }
 
 void loop() {
   pollReceiver();
-  const uint32_t now = micros();
-  if (uint32_t(now - lastFrameUs) >= frameIntervalUs) {
-    lastFrameUs = now;
-    if (!sendFrame(makePacket(throttle.output()))) timerFault();
-    digitalWrite(PC13, throttle.ready() ? LOW : HIGH);
-  }
+  serviceEsc();
+  const uint32_t nowMs = millis();
+  imu::poll(nowMs);
+  telemetry::publish(nowMs, throttle.output(), throttle.ready());
 }

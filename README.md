@@ -71,7 +71,9 @@ Jedyne firmware to [firmware.ino](firmware/firmware.ino): sterowanie gazem z apa
 | TX | PB3 (USART1_RX) BlackPill |
 | RX | PA15 (USART1_TX) BlackPill |
 
-UART: CRSF, 420 000 baud, 8N1, bez inwersji, logika 3,3 V. Szkic odbiera kanały RC, ale nie odsyła telemetrii z BlackPill. Piny `PB8` i `PB9` nie obsługują sprzętowego UART w STM32F411CE.
+UART: CRSF, 420 000 baud, 8N1, bez inwersji, logika 3,3 V. BlackPill odbiera kanały RC na `PB3` i odsyła telemetrię do odbiornika na `PA15`. Piny `PB8` i `PB9` nie obsługują sprzętowego UART w STM32F411CE.
+
+Przy działającym MPU6050 szkic wysyła do aparatury ramkę CRSF Attitude (`0x1E`) do 10 razy na sekundę. Włącz telemetrię w ExpressLRS (np. `TLM Ratio: Std`, nie `Off`), a w EdgeTX uruchom wykrywanie czujników w zakładce telemetrii modelu. Pitch i Roll to szacowane kąty względem grawitacji, wiarygodne tylko w spoczynku lub przy małych przyspieszeniach. Pole Yaw ma wartość `0` — to nie pomiar kursu. Surowe osie IMU są dostępne przez XIAO.
 
 Przy tym podłączeniu używaj debugowania SWD na `PA13`/`PA14`, bez JTAG i SWO na pinach zajętych przez odbiornik.
 
@@ -229,10 +231,12 @@ Przy tym podłączeniu używaj debugowania SWD na `PA13`/`PA14`, bez JTAG i SWO 
 |---|---|
 | VCC | 3V3 BlackPill |
 | GND | wspólna masa |
-| SDA | SDA I2C BlackPill |
-| SCL | SCL I2C BlackPill |
+| SDA | `PB7` (`I2C1_SDA`) BlackPill |
+| SCL | `PB6` (`I2C1_SCL`) BlackPill |
 | AD0 | GND dla adresu 0x68 albo 3V3 dla 0x69 |
-| INT | opcjonalny pin GPIO BlackPill |
+| INT | nieużywany |
+
+Firmware odczytuje MPU6050 przez I²C (100 kHz) mniej więcej co 20 ms i wykrywa oba adresy `AD0`. Linie SDA i SCL wymagają rezystorów podciągających do 3,3 V (często są już na module). Brak czujnika lub błąd I²C nie blokuje sterowania gazem; firmware ponawia próbę po 0,5 s.
 
 ---
 
@@ -486,7 +490,18 @@ XL1509 OUT- (GND)
 | `PA2` (`USART2_TX`) | `D7` (`GPIO20`, UART RX) |
 | `GND` | `GND` (wspólna masa) |
 
-UART używa logiki 3,3 V. Powyższy opis dotyczy połączenia sprzętowego; obecny szkic `firmware.ino` obsługuje sterowanie gazem i nie wysyła jeszcze telemetrii na `PA2`.
+UART: **115 200 baud, 8N1, logika 3,3 V**. BlackPill wysyła 20 wierszy CSV na sekundę, każdy zakończony `\n`, bez wiersza nagłówka:
+
+```text
+T1,uptime_ms,imu_ok,ax,ay,az,gx,gy,gz,dshot_cmd,ready
+```
+
+- `T1` to znacznik wersji formatu; `uptime_ms` to czas od uruchomienia BlackPill w chwili wysłania.
+- `imu_ok` to `1` dla poprawnego odczytu, `0` dla braku danych (wtedy wszystkie osie są zerowane).
+- `ax`–`az` i `gx`–`gz` to surowe wartości ze znakiem. Dziel odpowiednio przez `16384`, aby uzyskać `g`, i przez `131`, aby uzyskać `°/s`.
+- `dshot_cmd` to polecenie gazu, nie zmierzona prędkość: `0` oznacza `STOP`, a `48–100` oznacza gaz. `ready=1` oznacza odblokowane sterowanie.
+
+Ten szkic działa na BlackPill. Firmware XIAO musi odbierać wiersze z `D7` i przekazywać je radiowo do stacji naziemnej; kod tego mostu nie jest częścią repozytorium.
 
 ---
 
@@ -521,8 +536,8 @@ BlackPill 3V3 ----- MPU6050 VCC
 BlackPill 3V3 ----- BMP280 VCC
 BlackPill 3V3 ----- QMC5883L VCC
 
-BlackPill SDA ----- MPU6050 SDA / BMP280 SDA / QMC5883L SDA
-BlackPill SCL ----- MPU6050 SCL / BMP280 SCL / QMC5883L SCL
+BlackPill PB7 (SDA) ----- MPU6050 SDA / BMP280 SDA / QMC5883L SDA
+BlackPill PB6 (SCL) ----- MPU6050 SCL / BMP280 SCL / QMC5883L SCL
 
 ELRS TX ----------- BlackPill PB3 (USART1_RX)
 ELRS RX ----------- BlackPill PA15 (USART1_TX)
