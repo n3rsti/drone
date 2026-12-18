@@ -2,6 +2,7 @@
 #include "CrsfThrottle.h"
 #include "Mpu6050.h"
 #include "Telemetry.h"
+#include "UsbDebug.h"
 
 #if !defined(ARDUINO_ARCH_STM32) || !defined(STM32F411xE)
 #error "Select STM32 MCU based boards > Generic STM32F4 series > BlackPill F411CE."
@@ -249,11 +250,13 @@ static void serviceEsc() {
 }
 
 void setup() {
+  usbDebug::begin();
   configureEsc();
   delay(1000);
+  imu::begin();
+  usbDebug::scanI2c();
   armEsc();
   configureReceiver();
-  imu::begin();
   telemetry::begin();
   lastFrameUs = micros();
 }
@@ -263,5 +266,6 @@ void loop() {
   serviceEsc();
   const uint32_t nowMs = millis();
   imu::poll(nowMs);
-  telemetry::publish(nowMs, throttle.output(), throttle.ready());
+  telemetry::publish(nowMs, throttle.ready(), throttle.failsafe());
+  usbDebug::publish(nowMs);
 }

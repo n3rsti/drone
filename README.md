@@ -33,7 +33,7 @@ Jedyne firmware to [firmware.ino](firmware/firmware.ino): sterowanie gazem z apa
 |---|---|
 | Zasilanie FC | BEC 5 V -> pin 5V BlackPill |
 | Masa | GND BlackPill -> wspólna masa |
-| Czujniki I2C | SDA/SCL BlackPill -> SDA/SCL MPU6050, BMP280, QMC5883L |
+| Czujniki I2C | `PB7` (SDA) i `PB6` (SCL) BlackPill -> wspólna magistrala MPU6050, BMP280 i magnetometru QMC5883 |
 | Odbiornik ELRS | USART1: PA15 (TX) -> RX odbiornika, PB3 (RX) <- TX odbiornika |
 | Telemetria do stacji naziemnej | PA2 (USART2_TX) -> D7 (UART RX) modułu XIAO ESP32-C3 |
 | ESC | PA6 / PA7 / PB0 / PB1 -> S1 / S2 / S3 / S4 ESC (DShot300) |
@@ -73,7 +73,7 @@ Jedyne firmware to [firmware.ino](firmware/firmware.ino): sterowanie gazem z apa
 
 UART: CRSF, 420 000 baud, 8N1, bez inwersji, logika 3,3 V. BlackPill odbiera kanały RC na `PB3` i odsyła telemetrię do odbiornika na `PA15`. Piny `PB8` i `PB9` nie obsługują sprzętowego UART w STM32F411CE.
 
-Przy działającym MPU6050 szkic wysyła do aparatury ramkę CRSF Attitude (`0x1E`) do 10 razy na sekundę. Włącz telemetrię w ExpressLRS (np. `TLM Ratio: Std`, nie `Off`), a w EdgeTX uruchom wykrywanie czujników w zakładce telemetrii modelu. Pitch i Roll to szacowane kąty względem grawitacji, wiarygodne tylko w spoczynku lub przy małych przyspieszeniach. Pole Yaw ma wartość `0` — to nie pomiar kursu. Surowe osie IMU są dostępne przez XIAO.
+Przy działającym MPU6050 szkic wysyła do aparatury ramkę CRSF Attitude (`0x1E`) do 10 razy na sekundę. Włącz telemetrię w ExpressLRS (np. `TLM Ratio: Std`, nie `Off`), a w EdgeTX uruchom wykrywanie czujników w zakładce telemetrii modelu. Pitch i Roll to szacowane kąty względem grawitacji, wiarygodne tylko w spoczynku lub przy małych przyspieszeniach. Yaw to ten sam przybliżony kurs magnetyczny co w NDJSON do XIAO, ale kodowany jako kąt ze znakiem w radianach × 10 000. Przy braku poprawnej próbki magnetometru pole Yaw ma wartość zastępczą `0`, a Pitch i Roll nadal są wysyłane.
 
 Przy tym podłączeniu używaj debugowania SWD na `PA13`/`PA14`, bez JTAG i SWO na pinach zajętych przez odbiornik.
 
@@ -155,33 +155,39 @@ Przy tym podłączeniu używaj debugowania SWD na `PA13`/`PA14`, bez JTAG i SWO 
 
 ## 6. Magnetometr
 
-### QMC5883L Magnetometr 3-osiowy, I2C
+### Magnetometr 3-osiowy QMC5883P / QMC5883L, I2C
+
+Używany moduł: „Moduł czujnik QMC5883L Magnetometr 3-osiowy Kompas I2C do Arduino HMC5883L”. Płytka i opakowanie są oznaczone `QMC5883L`, ale egzemplarz odpowiada pod `0x2C`. Firmware sprawdza identyfikator `0x80`, zanim uruchomi sterownik QMC5883P. Jeśli sprawdzenie się nie powiedzie, próbuje QMC5883L pod `0x0D`.
 
 | Parametr | Wartość |
 |---|---|
 | Typ | 3-osiowy magnetometr |
 | Interfejs | I2C |
-| Typowy adres I2C | 0x0D |
-| Zasilanie układu | 2.16–3.6 V, zależnie od wersji dokumentacji |
+| Typowy adres I2C | `0x2C` (QMC5883P), `0x0D` (QMC5883L) |
+| Zasilanie modułu w projekcie | 3,3 V |
 | Obudowa układu | LGA |
 | Wymiary samego układu | ok. 3 × 3 × 0.9 mm |
-| Wymiary modułu Arduino | zależne od konkretnej płytki |
-| Dokumentacja | [QST — QMC5883L datasheet PDF](https://www.qstcorp.com/upload/pdf/202512/13-52-04%20QMC5883L%20Datasheet%20Rev.%20B.pdf) |
+| Wymiary płytki | 14 × 13 mm dla [wersji GY-271](https://botland.com.pl/magnetometry/2722-magnetometr-gy-271-3-osiowy-cyfrowy-i2c-33v-5v-qmc5883l-5903351249621.html); do potwierdzenia na używanym egzemplarzu |
+| Dokumentacja | [QST — QMC5883P](https://www.qstcorp.com/upload/pdf/202512/13-52-19%20QMC5883P%20Datasheet%20Rev.E.pdf), [QST — QMC5883L](https://www.qstcorp.com/upload/pdf/202512/13-52-04%20QMC5883L%20Datasheet%20Rev.%20B.pdf) |
 
-### Połączenia QMC5883L
+### Połączenia magnetometru
 
 | Pin modułu | Połączenie |
 |---|---|
 | VCC | 3V3 BlackPill |
-| GND | wspólna masa |
-| SDA | SDA I2C BlackPill |
-| SCL | SCL I2C BlackPill |
+| GND | GND BlackPill (wspólna masa) |
+| SDA | `PB7` (`I2C1_SDA`) BlackPill |
+| SCL | `PB6` (`I2C1_SCL`) BlackPill |
+
+Firmware stosuje próbną kalibrację **zamontowanego egzemplarza QMC5883P** przed kompensacją przechyłu: `X = mx + 540`, `Y = (my − 120) × 160/140`, `Z = mz`. Offset X/Y pochodzi ze średniej pomiarów w pozycjach przeciwnych, a proporcja Y z amplitudy przy obrocie o około 90° względem próbki początkowej. To korekta pozioma, nie pełna kalibracja 3D. Po zmianie położenia modułu, ramy lub otaczających elementów współczynniki trzeba zweryfikować ponownie. QMC5883L zachowuje odczyt bez tej korekty, a log USB pokazuje surowe osie obu modeli.
 
 ---
 
 ## 7. Barometr
 
 ### BMP280 Czujnik ciśnienia i temperatury
+
+Używany moduł: „BMP280 Czujnik ciśnienia i temperatury Arduino” ze sklepu Mikrobot.
 
 | Parametr | Wartość |
 |---|---|
@@ -192,7 +198,7 @@ Przy tym podłączeniu używaj debugowania SWD na `PA13`/`PA14`, bez JTAG i SWO 
 | Zasilanie układu VDD | 1.71–3.6 V |
 | Zasilanie I/O VDDIO | 1.2–3.6 V |
 | Wymiary samego układu | 2.0 × 2.5 × 0.95 mm |
-| Wymiary modułu Arduino | zależne od konkretnej płytki |
+| Wymiary modułu | 16 × 12 × 3 mm dla [wersji GY-BMP280 3,3 V](https://kamami.pl/czujniki-cisnienia/561435-gy-bmp280-modul-z-czujnikiem-cisnienia-mems-bmp280-firmy-bosch-5906623455270.html); do potwierdzenia na egzemplarzu z Mikrobot |
 | Dokumentacja | [Bosch Sensortec — BMP280 datasheet PDF](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp280-ds001.pdf) |
 
 ### Połączenia BMP280 w trybie I2C
@@ -200,9 +206,9 @@ Przy tym podłączeniu używaj debugowania SWD na `PA13`/`PA14`, bez JTAG i SWO 
 | Pin modułu | Połączenie |
 |---|---|
 | VCC / VIN | 3V3 BlackPill |
-| GND | wspólna masa |
-| SDA | SDA I2C BlackPill |
-| SCL | SCL I2C BlackPill |
+| GND | GND BlackPill (wspólna masa) |
+| SDA | `PB7` (`I2C1_SDA`) BlackPill |
+| SCL | `PB6` (`I2C1_SCL`) BlackPill |
 | CSB | VCC, jeśli wymagane przez moduł dla trybu I2C |
 | SDO | GND albo VCC — wybór adresu I2C 0x76 / 0x77 |
 
@@ -322,6 +328,19 @@ make -C firmware flash-bin BIN=/pełna/ścieżka/do/pliku.bin # wgrywa plik z Ar
 ```
 
 Jeśli dostęp do USB wymaga uprawnień administratora, dodaj `DFU_UTIL="sudo dfu-util"` do komendy `make`. Samą kompilację uruchamia `make -C firmware build`.
+
+### Diagnostyka czujników przez USB
+
+`Makefile` domyślnie buduje z USB CDC. W Arduino IDE wybierz **USB support → CDC (no generic 'Serial')**. Do próby z zasilaniem z USB odłącz LiPo i przewód `5V` z BEC do BlackPill. Zdejmij śmigła. Po wgraniu uruchom płytkę normalnie (bez `BOOT0`) i otwórz port USB CDC:
+
+```sh
+arduino-cli board list
+arduino-cli monitor -p /dev/ttyACM0 -c baudrate=115200
+```
+
+W razie potrzeby zastąp `/dev/ttyACM0` wykrytym portem. Logi ruszają po około 6 s od uruchomienia. Co 0,5 s pokazują m.in. ciśnienie w Pa, status magnetometru, liczniki odczytów, surowe osie i ostatni błąd I²C. `mag_addr` to bieżący adres sterownika, nie wynik skanowania; `p_chip_id=0x80` potwierdza odczyt identyfikatora QMC5883P. `status` ma bit `0x01` dla gotowej próbki i `0x02` dla przepełnienia. `hal=0x4` oznacza NACK. Podczas obracania modułu obserwuj, czy `raw_reads` rośnie, a `mx`, `my`, `mz` się zmieniają. Diagnostyka jest wysyłana tylko przez USB; UART do XIAO nadal przesyła NDJSON.
+
+Przy starcie firmware z USB CDC jednorazowo sprawdza adresy I²C `0x08`–`0x77`, bez zapisu rejestrów. Po otwarciu monitora wypisuje zapisany wynik: `# i2c_scan complete=1 found=N last=0x77` i osobną linię `# i2c_addr=0xXX` dla każdego urządzenia, które odpowiedziało. `complete=0` oznacza przerwanie skanu, np. z powodu zajętej magistrali. Skan nie zmienia adresów ani sterowników czujników.
 
 ---
 
@@ -485,21 +504,24 @@ XL1509 OUT- (GND)
 
 [Seeed Studio XIAO ESP32-C3 (Botland)](https://botland.com.pl/xiao/21859-seeed-xiao-esp32-c3-wifibluetooth-seeedstudio-113991054.html) dodano do projektu jako moduł do przesyłania danych telemetrycznych drogą radiową (RF) do naziemnej stacji kontroli (GCS). Dane z BlackPill trafiają do modułu przez jednokierunkowy UART, niezależnie od łącza sterowania ELRS.
 
-| STM32 BlackPill F411 | XIAO ESP32-C3 |
+| Źródło | XIAO ESP32-C3 |
 |---|---|
-| `PA2` (`USART2_TX`) | `D7` (`GPIO20`, UART RX) |
-| `GND` | `GND` (wspólna masa) |
+| BEC `5V` | `5V` (zasilanie) |
+| BlackPill `PA2` (`USART2_TX`) | `D7` (`GPIO20`, UART RX) |
+| Wspólna masa BEC i BlackPill | `GND` |
 
-UART: **115 200 baud, 8N1, logika 3,3 V**. BlackPill wysyła 20 wierszy CSV na sekundę, każdy zakończony `\n`, bez wiersza nagłówka:
+UART: **115 200 baud, 8N1, logika 3,3 V**. BlackPill wysyła do 20 obiektów JSON na sekundę (NDJSON). Każdy obiekt zajmuje jedną linię zakończoną `\n`, bez spacji i dodatkowych logów:
 
 ```text
-T1,uptime_ms,imu_ok,ax,ay,az,gx,gy,gz,dshot_cmd,ready
+{"timestampMs":12345,"roll":1.25,"pitch":-0.50,"yaw":180.00,"altitude":1.40,"batteryVoltage":0.00,"isArmed":true,"failsafe":false}
 ```
 
-- `T1` to znacznik wersji formatu; `uptime_ms` to czas od uruchomienia BlackPill w chwili wysłania.
-- `imu_ok` to `1` dla poprawnego odczytu, `0` dla braku danych (wtedy wszystkie osie są zerowane).
-- `ax`–`az` i `gx`–`gz` to surowe wartości ze znakiem. Dziel odpowiednio przez `16384`, aby uzyskać `g`, i przez `131`, aby uzyskać `°/s`.
-- `dshot_cmd` to polecenie gazu, nie zmierzona prędkość: `0` oznacza `STOP`, a `48–100` oznacza gaz. `ready=1` oznacza odblokowane sterowanie.
+- `timestampMs` to `millis()` jako `uint32_t`; zeruje się przy restarcie i zawija po około 49,7 dniach.
+- `roll` i `pitch` to kąty w stopniach z akcelerometru. Podczas przyspieszania nie są wiarygodnym pomiarem orientacji.
+- `yaw` to przybliżony kurs magnetyczny w stopniach (`0.00`–`359.99`) z kompensacją przechyłu. Zakłada zgodne osie MPU6050 i magnetometru. Dla zamontowanego QMC5883P stosuje wstępną korektę X/Y; brak kalibracji Z i korekty deklinacji.
+- `altitude` to wysokość barometryczna w metrach względem pierwszego poprawnego pomiaru ciśnienia po uruchomieniu.
+- `batteryVoltage` ma tymczasowo wartość `0.00`; brak odczytu napięcia. Brak pomiaru, `NaN` i nieskończoność również są zastępowane przez `0.00`.
+- `isArmed` oznacza odblokowanie sterowania gazem; `failsafe` oznacza brak aktualnego, poprawnego sygnału gazu z RC. Obie flagi to JSON-owe `true` lub `false`.
 
 Ten szkic działa na BlackPill. Firmware XIAO musi odbierać wiersze z `D7` i przekazywać je radiowo do stacji naziemnej; kod tego mostu nie jest częścią repozytorium.
 
@@ -519,13 +541,15 @@ Bateria 4S XT60
   |
   +--> BEC 5V
           |
-          +--> BlackPill 5V
-          +--> ELRS 5V
+           +--> BlackPill 5V
+           +--> ELRS 5V
+           +--> XIAO ESP32-C3 5V
 
 ESC GND ----------- BlackPill GND
 BEC GND ----------- BlackPill GND
 ELRS GND ---------- BlackPill GND
-Czujniki GND ------ BlackPill GND
+
+BlackPill GND ----- MPU6050 GND / BMP280 GND / magnetometr GND
 
 BlackPill PA6 ----- ESC S1
 BlackPill PA7 ----- ESC S2
@@ -534,10 +558,10 @@ BlackPill PB1 ----- ESC S4
 
 BlackPill 3V3 ----- MPU6050 VCC
 BlackPill 3V3 ----- BMP280 VCC
-BlackPill 3V3 ----- QMC5883L VCC
+BlackPill 3V3 ----- magnetometr VCC
 
-BlackPill PB7 (SDA) ----- MPU6050 SDA / BMP280 SDA / QMC5883L SDA
-BlackPill PB6 (SCL) ----- MPU6050 SCL / BMP280 SCL / QMC5883L SCL
+BlackPill PB7 (SDA) ----- MPU6050 SDA / BMP280 SDA / magnetometr SDA
+BlackPill PB6 (SCL) ----- MPU6050 SCL / BMP280 SCL / magnetometr SCL
 
 ELRS TX ----------- BlackPill PB3 (USART1_RX)
 ELRS RX ----------- BlackPill PA15 (USART1_TX)

@@ -109,6 +109,7 @@ class BenchThrottle {
 
   uint16_t output() const { return command; }
   bool ready() const { return enabled; }
+  bool failsafe() const { return !haveChannel; }
 
  private:
   static constexpr uint16_t highChannel = 1811;

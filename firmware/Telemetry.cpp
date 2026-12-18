@@ -2,11 +2,12 @@
 
 #include <Arduino.h>
 #include <math.h>
-#include <stdio.h>
 #include <string.h>
 
-#include "CrsfThrottle.h"
+#include "Attitude.h"
+#include "EnvironmentSensors.h"
 #include "Mpu6050.h"
+#include "XiaoFrame.h"
 
 namespace {
 
@@ -15,12 +16,14 @@ constexpr uint32_t xiaoIntervalMs = 50;
 constexpr uint32_t radioIntervalMs = 100;
 uint32_t lastXiaoMs;
 uint32_t lastRadioMs;
+uint32_t referencePressurePa;
 
+template <size_t bufferSize>
 struct UartTx {
   DMA_Stream_TypeDef *stream;
   volatile uint32_t *clearFlags;
   uint32_t flags;
-  uint8_t buffer[96];
+  uint8_t buffer[bufferSize];
 
   void begin(USART_TypeDef *uart) {
     stream->PAR = reinterpret_cast<uint32_t>(&uart->DR);
@@ -41,44 +44,33 @@ struct UartTx {
 };
 
 // Both TX streams use channel 4. USART1 RX remains on DMA2 Stream 2.
-UartTx radio{DMA2_Stream7, &DMA2->HIFCR,
+UartTx<attitude::crsfFrameSize> radio{DMA2_Stream7, &DMA2->HIFCR,
              DMA_HIFCR_CFEIF7 | DMA_HIFCR_CDMEIF7 | DMA_HIFCR_CTEIF7 |
              DMA_HIFCR_CHTIF7 | DMA_HIFCR_CTCIF7, {}};
-UartTx xiao{DMA1_Stream6, &DMA1->HIFCR,
+UartTx<xiaoFrame::bufferSize> xiao{DMA1_Stream6, &DMA1->HIFCR,
             DMA_HIFCR_CFEIF6 | DMA_HIFCR_CDMEIF6 | DMA_HIFCR_CTEIF6 |
             DMA_HIFCR_CHTIF6 | DMA_HIFCR_CTCIF6, {}};
 
-void sendXiao(uint32_t nowMs, const imu::Sample &sample, bool valid,
-              uint16_t throttle, bool ready) {
-  char line[96];
-  const int length = snprintf(line, sizeof(line), "T1,%lu,%u,%d,%d,%d,%d,%d,%d,%u,%u\n",
-                              static_cast<unsigned long>(nowMs), unsigned(valid),
-                              int(sample.ax), int(sample.ay), int(sample.az),
-                              int(sample.gx), int(sample.gy), int(sample.gz),
-                              unsigned(throttle), unsigned(ready));
+void sendXiao(uint32_t nowMs, const attitude::Angles &angles, bool ready, bool failsafe) {
+  float altitude = 0.0f;
+  environment::BarometerSample barometer = {};
+  if (environment::readBarometer(barometer) && barometer.pressurePa != 0) {
+    if (referencePressurePa == 0) referencePressurePa = barometer.pressurePa;
+    const float ratio = float(barometer.pressurePa) / float(referencePressurePa);
+    altitude = 44330.0f * (1.0f - powf(ratio, 0.19029495f));
+  }
+
+  char line[xiaoFrame::bufferSize];
+  const int length = xiaoFrame::format(line, sizeof(line), nowMs,
+                                       angles.roll * attitude::radiansToDegrees,
+                                       angles.pitch * attitude::radiansToDegrees,
+                                       attitude::headingDegrees(angles), altitude, ready, failsafe);
   if (length > 0 && size_t(length) < sizeof(line)) xiao.send(line, length);
 }
 
-void writeBigEndian(uint8_t *bytes, int16_t value) {
-  const uint16_t bits = static_cast<uint16_t>(value);
-  bytes[0] = bits >> 8;
-  bytes[1] = bits & 0xffu;
-}
-
-void sendAttitude(const imu::Sample &sample) {
-  const float ax = sample.ax;
-  const float ay = sample.ay;
-  const float az = sample.az;
-  if (ax == 0 && ay == 0 && az == 0) return; // No usable gravity vector.
-
-  // Gravity-based tilt, only meaningful when nearly stationary. No yaw reference.
-  const auto pitch = static_cast<int16_t>(10000.0f * atan2f(-ax, sqrtf(ay * ay + az * az)));
-  const auto roll = static_cast<int16_t>(10000.0f * atan2f(ay, az));
-  uint8_t frame[10] = {crsf::sync, 8, 0x1e}; // Length, then CRSF Attitude type.
-  writeBigEndian(frame + 3, pitch);
-  writeBigEndian(frame + 5, roll);
-  writeBigEndian(frame + 7, 0); // Required yaw field; zero is a placeholder.
-  frame[9] = crsf::crc(frame + 2, 7);
+void sendAttitude(const attitude::Angles &angles) {
+  uint8_t frame[attitude::crsfFrameSize];
+  attitude::encodeCrsf(frame, angles);
   radio.send(frame, sizeof(frame));
 }
 
@@ -101,19 +93,24 @@ void telemetry::begin() {
   radio.begin(USART1); // Receiver setup already initialized USART1 and DMA2.
 }
 
-void telemetry::publish(uint32_t nowMs, uint16_t throttle, bool ready) {
+void telemetry::publish(uint32_t nowMs, bool ready, bool failsafe) {
   const bool xiaoDue = uint32_t(nowMs - lastXiaoMs) >= xiaoIntervalMs;
   const bool radioDue = uint32_t(nowMs - lastRadioMs) >= radioIntervalMs;
   if (!xiaoDue && !radioDue) return;
 
   imu::Sample sample = {};
-  const bool valid = imu::readLatest(sample);
+  attitude::Angles angles = {};
+  if (imu::readLatest(sample)) {
+    environment::MagneticField magnetic = {};
+    const bool magneticValid = environment::readMagneticField(magnetic, nowMs);
+    angles = attitude::estimate(sample, magneticValid ? &magnetic : nullptr);
+  }
   if (xiaoDue) {
     lastXiaoMs = nowMs;
-    sendXiao(nowMs, sample, valid, throttle, ready);
+    sendXiao(nowMs, angles, ready, failsafe);
   }
   if (radioDue) {
     lastRadioMs = nowMs;
-    if (valid) sendAttitude(sample);
+    if (angles.tiltValid) sendAttitude(angles);
   }
 }

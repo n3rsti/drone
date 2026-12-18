@@ -1,6 +1,6 @@
 ARDUINO_CLI ?= arduino-cli
 DFU_UTIL ?= dfu-util
-FQBN ?= STMicroelectronics:stm32:GenF4:pnum=BLACKPILL_F411CE
+FQBN ?= STMicroelectronics:stm32:GenF4:pnum=BLACKPILL_F411CE,usb=CDC
 
 BUILD_DIR := target
 BUILD_BIN := $(BUILD_DIR)/firmware.ino.bin
