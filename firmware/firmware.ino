@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include "CrsfThrottle.h"
 #include "Mpu6050.h"
+#include "FlightControl.h"
 #include "Telemetry.h"
 #include "UsbDebug.h"
 
@@ -8,7 +9,7 @@
 #error "Select STM32 MCU based boards > Generic STM32F4 series > BlackPill F411CE."
 #endif
 
-// Bench use only. Remove all propellers before powering the ESC.
+// Verify motor order and IMU axes with propellers removed before flight.
 constexpr uint16_t signalA = GPIO_PIN_6 | GPIO_PIN_7; // S1, S2: PA6, PA7
 constexpr uint16_t signalB = GPIO_PIN_0 | GPIO_PIN_1; // S3, S4: PB0, PB1
 constexpr uint32_t frameIntervalUs = 2000;
@@ -25,7 +26,7 @@ uint32_t zeroHighTicks;
 uint32_t oneHighTicks;
 uint32_t timeoutCycles;
 CrsfThrottleReader receiver;
-BenchThrottle throttle;
+flight::Controller controller;
 
 constexpr uint16_t makePacket(uint16_t throttle) {
   const uint16_t payload = throttle << 1u; // No telemetry request.
@@ -89,14 +90,26 @@ static bool waitForOverflow(uint32_t started) {
   return true;
 }
 
-static bool sendFrame(uint16_t packet) {
-  // With CCR preloads, the first period is LOW. The next 16 periods
-  // encode the same packet on all four channels.
-  const bool isStop = packet == 0;
+static bool sendFrame(bool stop) {
+  // Prepare independent pulses before masking interrupts. The first period
+  // is LOW; each overflow loads the next four preloaded compare values.
+  uint32_t pulses[bitsPerFrame][4];
+  for (unsigned motor = 0; motor < 4; ++motor) {
+    const uint16_t packet = makePacket(stop ? 0 : controller.output(motor));
+    for (unsigned bit = 0; bit < bitsPerFrame; ++bit) {
+      pulses[bit][motor] = (packet & (0x8000u >> bit)) ? oneHighTicks : zeroHighTicks;
+    }
+  }
+  const auto queueBit = [&](unsigned bit) {
+    TIM3->CCR1 = pulses[bit][0];
+    TIM3->CCR2 = pulses[bit][1];
+    TIM3->CCR3 = pulses[bit][2];
+    TIM3->CCR4 = pulses[bit][3];
+  };
   const uint32_t irqState = __get_PRIMASK();
   __disable_irq();
   const uint32_t started = DWT->CYCCNT;
-  setCompare((packet & 0x8000u) ? oneHighTicks : zeroHighTicks);
+  queueBit(0);
   TIM3->CR1 = TIM_CR1_URS | TIM_CR1_ARPE | TIM_CR1_CEN;
 
   bool ok = true;
@@ -105,10 +118,7 @@ static bool sendFrame(uint16_t packet) {
       ok = false;
       break;
     }
-    if (!isStop && bit + 1u < bitsPerFrame) {
-      packet <<= 1u;
-      setCompare((packet & 0x8000u) ? oneHighTicks : zeroHighTicks);
-    }
+    if (bit + 1u < bitsPerFrame) queueBit(bit + 1u);
   }
   if (ok) {
     // The 16th pulse is active now. Queue LOW for the next period.
@@ -143,7 +153,7 @@ static void armEsc() {
     if ((frame % 250u) == 0u) {
       digitalWrite(PC13, (frame / 250u) % 2u == 0u ? LOW : HIGH);
     }
-    if (!sendFrame(makePacket(0))) timerFault();
+    if (!sendFrame(true)) timerFault();
     while (uint32_t(micros() - started) < frameIntervalUs) {}
   }
 }
@@ -183,7 +193,7 @@ static void pollReceiver() {
   const uint32_t elapsedUs = nowUs - lastRxPollUs;
   lastRxPollUs = nowUs;
   const uint32_t nowMs = millis();
-  if (throttle.checkTimeout(nowMs)) receiver.reset();
+  if (controller.checkTimeout(nowMs)) receiver.reset();
 
   constexpr uint32_t errorMask = USART_SR_ORE | USART_SR_FE | USART_SR_NE;
   const bool uartError = (USART1->SR & errorMask) != 0u;
@@ -193,16 +203,16 @@ static void pollReceiver() {
   if (uartError || elapsedUs >= rxPollLimitUs || (DMA2_Stream2->CR & DMA_SxCR_EN) == 0u) {
     rxReadIndex = writeIndex;
     receiver.reset();
-    throttle.reset();
+    controller.reset();
     return;
   }
 
   while (rxReadIndex != writeIndex) {
     const uint8_t byte = rxBuffer[rxReadIndex];
     rxReadIndex = (rxReadIndex + 1u) % rxBufferSize;
-    uint16_t channel;
+    crsf::Channels channel;
     if (receiver.push(byte, channel)) {
-      throttle.update(channel, nowMs);
+      controller.update(channel, nowMs);
     }
   }
 }
@@ -245,8 +255,8 @@ static void serviceEsc() {
   const uint32_t now = micros();
   if (uint32_t(now - lastFrameUs) < frameIntervalUs) return;
   lastFrameUs = now;
-  if (!sendFrame(makePacket(throttle.output()))) timerFault();
-  digitalWrite(PC13, throttle.ready() ? LOW : HIGH);
+  if (!sendFrame(false)) timerFault();
+  digitalWrite(PC13, controller.ready() ? LOW : HIGH);
 }
 
 void setup() {
@@ -263,9 +273,12 @@ void setup() {
 
 void loop() {
   pollReceiver();
-  serviceEsc();
   const uint32_t nowMs = millis();
   imu::poll(nowMs);
-  telemetry::publish(nowMs, throttle.ready(), throttle.failsafe());
-  usbDebug::publish(nowMs);
+  imu::Sample sample = {};
+  const bool valid = imu::readLatest(sample);
+  controller.poll(sample, valid, imu::sampleTimeUs(), micros());
+  serviceEsc();
+  telemetry::publish(nowMs, controller.ready(), controller.failsafe());
+  usbDebug::publish(nowMs, controller);
 }

@@ -18,7 +18,7 @@ constexpr uint8_t magAddressL = 0x0d;
 constexpr uint8_t magChipIdP = 0x80;
 
 enum class Step : uint8_t {
-  ImuProbe, ImuWake, ImuConfigure, ImuRead,
+  ImuProbe, ImuWake, ImuConfigure, ImuEnable, ImuRead,
   BaroProbe, BaroTrim, BaroConfigure, BaroRead,
   MagProbeP, MagSoftResetP, MagAxisSignP, MagRangeP, MagResetPeriodL,
   MagConfigure, MagStatus, MagRead,
@@ -54,6 +54,7 @@ uint32_t settleStartedMs;
 uint8_t data[24];
 uint8_t baroTrim[24];
 imu::Sample latestImu = {};
+uint32_t imuTimeUs;
 environment::BarometerSample latestBaro = {};
 environment::MagnetometerSample latestMag = {};
 uint32_t lastMagMs;
@@ -88,7 +89,7 @@ void resetBus() {
 
   bus = {};
   bus.Instance = I2C1;
-  bus.Init.ClockSpeed = 100000;
+  bus.Init.ClockSpeed = 400000;
   bus.Init.DutyCycle = I2C_DUTYCYCLE_2;
   bus.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
   HAL_I2C_Init(&bus);
@@ -143,8 +144,11 @@ HAL_StatusTypeDef startTransfer(const Device &device) {
       data[1] = 0x00; // Gyro ±250 degrees/s.
       data[2] = 0x00; // Accelerometer ±2 g.
       return writeRegisters(address, 0x1a, 3);
+    case Step::ImuEnable:
+      data[0] = 0x01; // Enable DATA_RDY in INT_STATUS.
+      return writeRegisters(address, 0x38, 1);
     case Step::ImuRead:
-      return readRegisters(address, 0x3b, 14);
+      return readRegisters(address, 0x3a, 15); // INT_STATUS followed by axes.
     case Step::BaroProbe:
       return readRegisters(address, 0xd0, 1);
     case Step::BaroTrim:
@@ -203,13 +207,17 @@ void finishTransfer(Device &device, uint32_t nowMs) {
       schedule(device, Step::ImuConfigure, nowMs, 100);
       break;
     case Step::ImuConfigure:
+      schedule(device, Step::ImuEnable, nowMs);
+      break;
+    case Step::ImuEnable:
       schedule(device, Step::ImuRead, nowMs);
       break;
     case Step::ImuRead:
-      // Bytes 6 and 7 hold temperature, not an axis.
-      latestImu = {axis(0), axis(2), axis(4), axis(8), axis(10), axis(12)};
+      schedule(device, Step::ImuRead, startedMs, 4);
+      if (!(data[0] & 1u)) break; // Only feed new conversions to the PID.
+      latestImu = {axis(1), axis(3), axis(5), axis(9), axis(11), axis(13)};
+      imuTimeUs = micros();
       device.valid = true;
-      schedule(device, Step::ImuRead, nowMs, sampleIntervalMs);
       break;
     case Step::BaroProbe:
       if (data[0] == 0x58) schedule(device, Step::BaroTrim, nowMs);
@@ -370,6 +378,8 @@ void imu::poll(uint32_t nowMs) {
     return;
   }
 }
+
+uint32_t imu::sampleTimeUs() { return imuTimeUs; }
 
 bool imu::readLatest(Sample &sample) {
   if (!imuDevice.valid) return false;

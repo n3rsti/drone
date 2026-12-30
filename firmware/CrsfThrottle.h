@@ -6,6 +6,10 @@
 
 namespace crsf {
 
+struct Channels {
+  uint16_t roll, pitch, throttle, yaw, arm;
+};
+
 constexpr uint8_t sync = 0xc8; // Serial sync / flight controller address.
 
 inline uint8_t crc(const uint8_t *bytes, size_t count) {
@@ -26,7 +30,7 @@ class CrsfThrottleReader {
  public:
   void reset() { used = 0; }
 
-  bool push(uint8_t byte, uint16_t &channel) {
+  bool push(uint8_t byte, crsf::Channels &channels) {
     frame[used++] = byte;
     while (used > 0) {
       if (frame[0] != crsf::sync) {
@@ -47,8 +51,13 @@ class CrsfThrottleReader {
       }
       const bool isRc = frame[2] == 0x16 && length == 24;
       if (isRc) {
-        // CH3 starts at bit 22 of the payload of packed 11-bit channels.
-        channel = ((frame[5] >> 6) | (frame[6] << 2) | (frame[7] << 10)) & 0x7ffu;
+        const auto channel = [this](unsigned index) {
+          const unsigned bit = index * 11;
+          const uint8_t *p = frame + 3 + bit / 8;
+          const uint32_t packed = p[0] | (p[1] << 8) | (p[2] << 16);
+          return uint16_t((packed >> (bit % 8)) & 0x7ffu);
+        };
+        channels = {channel(0), channel(1), channel(2), channel(3), channel(4)};
       }
       discard(total);
       if (isRc) return true;
@@ -64,64 +73,4 @@ class CrsfThrottleReader {
 
   uint8_t frame[64];
   size_t used = 0;
-};
-
-class BenchThrottle {
- public:
-  static constexpr uint16_t maxThrottle = 100; // Previous test's DShot command, not RPM.
-  static constexpr uint16_t lowChannel = 205; // Measured Jumper Smart minimum: 191.
-
-  void reset() {
-    haveChannel = holdingLow = enabled = false;
-    command = 0;
-  }
-
-  bool checkTimeout(uint32_t nowMs) {
-    if (!haveChannel || uint32_t(nowMs - lastChannelMs) < timeoutMs) return false;
-    reset();
-    return true;
-  }
-
-  void update(uint16_t channel, uint32_t nowMs) {
-    checkTimeout(nowMs);
-    lastChannelMs = nowMs;
-    haveChannel = true;
-    if (channel <= lowChannel) {
-      command = 0;
-      if (!holdingLow) {
-        holdingLow = true;
-        lowSinceMs = nowMs;
-      }
-      if (uint32_t(nowMs - lowSinceMs) >= lowHoldMs) enabled = true;
-      return;
-    }
-
-    holdingLow = false;
-    if (!enabled) return;
-    if (channel >= highChannel) {
-      command = maxThrottle;
-      return;
-    }
-    // DShot values 1–47 are special commands, not throttle.
-    command = minThrottle + uint32_t(channel - lowChannel) * (maxThrottle - minThrottle) /
-                                (highChannel - lowChannel);
-  }
-
-  uint16_t output() const { return command; }
-  bool ready() const { return enabled; }
-  bool failsafe() const { return !haveChannel; }
-
- private:
-  static constexpr uint16_t highChannel = 1811;
-  static constexpr uint16_t minThrottle = 48;
-  static constexpr uint32_t timeoutMs = 100;
-  static constexpr uint32_t lowHoldMs = 500;
-  static_assert(maxThrottle >= minThrottle && maxThrottle <= 100, "Bench throttle out of range");
-
-  uint32_t lastChannelMs = 0;
-  uint32_t lowSinceMs = 0;
-  uint16_t command = 0;
-  bool haveChannel = false;
-  bool holdingLow = false;
-  bool enabled = false;
 };

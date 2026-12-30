@@ -1,4 +1,5 @@
 #include "UsbDebug.h"
+#include "FlightControl.h"
 
 #include <Arduino.h>
 
@@ -30,10 +31,10 @@ void usbDebug::scanI2c() {
 #endif
 }
 
-void usbDebug::publish(uint32_t nowMs) {
+void usbDebug::publish(uint32_t nowMs, const flight::Controller &fc) {
 #if defined(USBCON) && defined(USBD_USE_CDC)
   static uint32_t lastMs;
-  static char line[288];
+  static char line[480];
   static size_t sent;
   static size_t size;
   static size_t scanLine;
@@ -87,8 +88,16 @@ void usbDebug::publish(uint32_t nowMs) {
   if (length > 0 && size_t(length) < sizeof(line)) {
     sent = 0;
     size = size_t(length);
+    const auto &rc = fc.channels();
+    const int extra = snprintf(line + size, sizeof(line) - size,
+        "# flight calibrated=%d armed=%d rc=%d,%d,%d,%d,%d roll_deg=%d pitch_deg=%d motors=%d,%d,%d,%d\r\n",
+        fc.imuReady(), fc.ready(), rc.roll, rc.pitch, rc.throttle, rc.yaw, rc.arm,
+        int(fc.rollDegrees()), int(fc.pitchDegrees()),
+        fc.output(0), fc.output(1), fc.output(2), fc.output(3));
+    if (extra > 0 && size_t(extra) < sizeof(line) - size) size += size_t(extra);
   }
 #else
   (void)nowMs;
+  (void)fc;
 #endif
 }

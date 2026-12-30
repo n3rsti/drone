@@ -305,20 +305,16 @@ Firmware odczytuje MPU6050 przez I²C (100 kHz) mniej więcej co 20 ms i wykrywa
 
 **Nie podłączaj `VBAT` ze złącza ESC do `5V` ani `3V3` BlackPill.** BlackPill nadal zasilamy z XL1509 ustawionego na 5 V. Wiązkę 8-pin sprawdź wg rysunku **od strony ESC** w instrukcji (s. 5), nie według kolorów przewodów ani pinoutu poprzedniego ESC.
 
-### Sterowanie silnikami z ELRS
+### Sterowanie silnikami z ELRS — kompilacja i wgrywanie
 
-Otwórz [firmware.ino](firmware/firmware.ino). To sterowanie stanowiskowe **bez śmigieł**, nie do lotu: pionowy drążek gazu steruje wszystkimi silnikami jednakowo, bez stabilizacji. Skonfiguruj w aparaturze gaz na **CH3**, z minimum na dole i maksimum na górze. Sparuj nadajnik z odbiornikiem; odbiornik ma wysyłać CRSF bez inwersji i przestać wysyłać ramki kanałów po utracie łącza (nie tryb `Hold`, jeśli wybór jest dostępny).
-
-- Po 1 s od startu szkic nadaje `STOP` przez 5 s na potrzeby inicjalizacji ESC (PC13 miga wolno). Potem wymaga ok. 0,5 s poprawnych ramek z gazem na dole, zanim odblokuje sterowanie (PC13 świeci stale).
-- Drążek na dole (`CH3_raw ≤ 205`, zmierzone minimum aparatury: `191`) wysyła `STOP`. Wyżej nadaje wartości DShot `48–100` na S1–S4. `100` to limit wartości DShot, nie limit RPM ani 100% gazu. Nie ma automatycznego rozruchu.
-- Brak poprawnej ramki kanałów przez 100 ms przywraca `STOP` i blokuje gaz (PC13 gaśnie). Po odzyskaniu łącza ponownie przytrzymaj drążek na dole przez ok. 0,5 s. Szybkie miganie oznacza błąd timera.
-
-DShot300 nadal korzysta z TIM3 bez DMA i wysyła identyczne ramki co ok. 2 ms. Odbiór CRSF na USART1 używa osobnego DMA, żeby nie gubić bajtów, gdy nadawanie DShot chwilowo blokuje przerwania.
+[firmware.ino](firmware/firmware.ino) zawiera stabilizację Quad-X. Po uruchomieniu
+płytka odczekuje 1 s, a następnie nadaje `STOP` przez 5 s na potrzeby inicjalizacji
+ESC (PC13 miga wolno). Szybkie miganie oznacza błąd timera. TIM3 wysyła niezależne
+ramki DShot300 na S1–S4. Odbiór CRSF na USART1 korzysta z DMA.
 
 1. W ustawieniach Arduino IDE dodaj adres Menedżera płytek: `https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json`. Zainstaluj **STM32 MCU based boards** (STMicroelectronics).
 2. Wybierz **Generic STM32F4 series → Board part number → BlackPill F411CE**, z wariantem HSE zgodnym z płytką (typowo 25 MHz). Wybierz **Szkic → Eksportuj skompilowany plik binarny**.
 3. Przy odłączonym LiPo wejdź w DFU (`BOOT0` + `RESET`). Wgraj wygenerowany `firmware.ino.bin` za pomocą `dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D <ścieżka_do_pliku.bin>`. Alternatywnie Arduino IDE obsługuje **STM32CubeProgrammer (DFU)**, jeśli ten program jest zainstalowany.
-4. Odłącz USB i wykonaj próbę z LiPo **bez śmigieł**. Do pierwszej próby wystarczy jeden silnik. Sprawdź, czy silnik stoi przed odblokowaniem, reaguje na drążek i zatrzymuje się po opuszczeniu drążka lub wyłączeniu nadajnika. Przy ponownym włączeniu nadajnika z drążkiem powyżej minimum silnik ma pozostać zatrzymany. Przy nieoczekiwanym ruchu odłącz LiPo.
 
 Zamiast ręcznie wywoływać `dfu-util`, możesz użyć [Makefile](firmware/Makefile). Przy odłączonym LiPo i płytce w trybie DFU uruchom z głównego katalogu repozytorium:
 
@@ -327,7 +323,63 @@ make -C firmware flash                                   # kompiluje i wgrywa (a
 make -C firmware flash-bin BIN=/pełna/ścieżka/do/pliku.bin # wgrywa plik z Arduino IDE
 ```
 
-Jeśli dostęp do USB wymaga uprawnień administratora, dodaj `DFU_UTIL="sudo dfu-util"` do komendy `make`. Samą kompilację uruchamia `make -C firmware build`.
+`make -C firmware build` tworzy `firmware/target/firmware.ino.bin`.
+`flash-bin` bez `BIN` wgrywa ten plik bez ponownej kompilacji. Jeśli dostęp do USB
+wymaga uprawnień administratora, po kompilacji użyj:
+
+```sh
+make -C firmware flash-bin DFU_UTIL="sudo $(command -v dfu-util)"
+```
+
+### Eksperymentalna stabilizacja Quad-X
+
+**Zdejmij wszystkie śmigła przed weryfikacją.** Poniższe założenia dotyczą
+montażu, którego nie potwierdzono na ramie. Odwrócenie osi lub zamiana silników
+może spowodować natychmiastowe przewrócenie drona.
+
+| Wyjście | Pozycja i kierunek widziane z góry |
+|---|---|
+| S1 | prawy tył, CW |
+| S2 | prawy przód, CCW |
+| S3 | lewy tył, CCW |
+| S4 | lewy przód, CW |
+
+MPU6050: +X do przodu, +Y w lewo, +Z w górę (na poziomie `az` ≈ +16384).
+CRSF AETR: wzrost CH1 przechyla w prawo, CH2 opuszcza nos, CH3 zwiększa
+gaz, CH4 obraca w prawo. CH5 to dwupozycyjny ARM (≤500 / ≥1500).
+Wyłącz trymy i miksery nadajnika. Odbiornik musi przestać wysyłać kanały
+po utracie łącza — trybu `Hold` nie da się wykryć na podstawie tych ramek.
+
+1. Po inicjalizacji ESC pozostaw ramę nieruchomo i poziomo na ok. 2 s
+   (500 próbek kalibracji żyroskopu). W logu USB `# flight` sprawdź
+   `calibrated=1`, kolejność `rc` i środek drążków 992 ±30.
+   Opuszczenie prawego boku zwiększa `roll_deg`, opuszczenie nosa zwiększa `pitch_deg`.
+2. Przy odłączonym zasilaniu ESC sprawdź w logu pole `motors` (S1–S4).
+   Z gazem na dole (≤205), pozostałymi drążkami na środku i CH5 wyłączonym
+   odczekaj co najmniej 0,5 s po kalibracji. Włącz CH5. PC13 świeci,
+   `armed=1`. Podnieś gaz do środka. Przy neutralnych drążkach opuszczenie
+   prawego boku ma zwiększać S1/S2 względem S3/S4, a opuszczenie nosa
+   zwiększać S2/S4 względem S1/S3. Wyłącz CH5: wszystkie wyjścia muszą
+   wrócić do zera. Powtórz próbę z wyłączeniem nadajnika i sprawdź blokadę
+   ponownego rozruchu po powrocie łącza.
+3. Bez śmigieł sprawdź fizyczną kolejność, kierunki i pewny rozruch wszystkich
+   silników przy minimalnym niezerowym gazie. Przed swobodnym lotem sprawdź
+   stabilność i dobierz nastawy na stanowisku z ograniczeniem ruchu.
+   Przerwij próbę przy oscylacjach, błędnej reakcji lub utracie kalibracji.
+
+[FlightControl.h](firmware/FlightControl.h) łączy żyroskop z akcelerometrem
+filtrem komplementarnym. Regulator kąta (±10°) wyznacza zadane prędkości
+roll/pitch; yaw steruje prędkością (±60°/s). Regulatory prędkości pracują
+na nowych próbkach MPU6050 (cel 250 Hz, I²C 400 kHz), z członem D dla
+roll/pitch i ograniczeniem całki. DShot300 pracuje co ok. 2 ms. Gaz bazowy
+125–900, maksymalna komenda po korekcie 1050. Gaz na dole zatrzymuje
+silniki i zeruje PID, ale **nie rozbraja**. Wysokość kontroluje pilot;
+limit DShot nie ogranicza wysokości i nie gwarantuje zawisu.
+
+Wyłączenie ARM, utrata RC na 100 ms, błąd IMU, brak nowej próbki przez
+12 ms lub przekroczenie 40° na osi roll/pitch powodują rozbrojenie
+i **natychmiastowe odcięcie napędu**, bez automatycznego lądowania.
+Po błędzie IMU lub przekroczeniu kąta wymagana jest ponowna kalibracja.
 
 ### Diagnostyka czujników przez USB
 

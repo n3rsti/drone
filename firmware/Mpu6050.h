@@ -12,5 +12,6 @@ struct Sample {
 void begin();
 void poll(uint32_t nowMs);
 bool readLatest(Sample &sample);
+uint32_t sampleTimeUs();
 
 } // namespace imu
